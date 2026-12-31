@@ -118,7 +118,7 @@ struct TerminalSearchBar: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
-            .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+            .background(SwiftUI.Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
 
             step("chevron.up", "Предыдущее совпадение", -1)
             step("chevron.down", "Следующее совпадение", 1)

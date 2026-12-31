@@ -214,15 +214,22 @@ extension Notification.Name {
     static let jitermShowSnippets = Notification.Name("jiterm.showSnippets")
 }
 
+/// Прокрутку можно начать прямо с клавиши: касание кнопки при этом отменяется.
+private final class KeyScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
 final class KeyBar: UIInputView, UIInputViewAudioFeedback {
     private static let barHeight: CGFloat = 48
 
     private weak var session: TerminalSession?
-    private let scroll = UIScrollView()
+    private let scroll = KeyScrollView()
     private let stack = UIStackView()
     private let fixed = UIStackView()
     private var buttons: [TerminalKey: UIButton] = [:]
     private var repeatTimer: Timer?
+    /// Удержанная клавиша уже сработала — отпускание не должно нажать её ещё раз.
+    private var didRepeat = false
     private var isLight = false
     private var signature = ""
 
@@ -234,7 +241,6 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
 
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = true
-        // Кнопка срабатывает сразу, а прокрутка всё равно начинается с неё
         scroll.delaysContentTouches = false
         for view in [scroll, stack, fixed] { view.translatesAutoresizingMaskIntoConstraints = false }
         for view in [stack, fixed] {
@@ -282,10 +288,12 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
         buttons = [:]
         for key in keys {
             let button = makeButton(label: key.label, icon: key.icon, title: key.title)
-            button.addAction(UIAction { [weak self] _ in self?.pressed(key) }, for: .touchDown)
+            // Срабатывает при отпускании: начатая с клавиши прокрутка не отправит, например, ^C
+            button.addAction(UIAction { [weak self] _ in self?.released(key) }, for: .touchUpInside)
             if key.repeats {
+                button.addAction(UIAction { [weak self] _ in self?.startRepeating(key) }, for: .touchDown)
                 button.addAction(UIAction { [weak self] _ in self?.stopRepeating() },
-                                 for: [.touchUpInside, .touchUpOutside, .touchCancel])
+                                 for: [.touchUpOutside, .touchCancel])
             }
             buttons[key] = button
             stack.addArrangedSubview(button)
@@ -305,8 +313,10 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
 
     // MARK: - Нажатия
 
-    private func pressed(_ key: TerminalKey) {
-        guard let session else { return }
+    private func released(_ key: TerminalKey) {
+        let alreadySent = didRepeat
+        stopRepeating()
+        guard let session, !alreadySent else { return }
         UIDevice.current.playInputClick()
         let terminal = session.terminalView
         switch key {
@@ -314,9 +324,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
         case .alt: terminal.metaModifier.toggle()
         case .mouse: terminal.allowMouseReporting.toggle()
         case .paste: session.paste()
-        default:
-            session.press(key)
-            if key.repeats { startRepeating(key) }
+        default: session.press(key)
         }
         updateToggles()
     }
@@ -324,6 +332,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
     private func startRepeating(_ key: TerminalKey) {
         stopRepeating()
         let timer = Timer(fire: Date().addingTimeInterval(0.4), interval: 0.08, repeats: true) { [weak self] _ in
+            self?.didRepeat = true
             self?.session?.press(key)
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -333,6 +342,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
     private func stopRepeating() {
         repeatTimer?.invalidate()
         repeatTimer = nil
+        didRepeat = false
     }
 
     override func didMoveToWindow() {
