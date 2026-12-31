@@ -35,6 +35,9 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: JITerm
+        # Системные меню («Вставить», «Готово») и единицы измерения — по-русски
+        CFBundleDevelopmentRegion: ru
+        CFBundleLocalizations: [ru]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true

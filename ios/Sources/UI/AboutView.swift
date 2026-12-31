@@ -19,7 +19,7 @@ struct AboutView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "terminal.fill")
                         .font(.system(size: 48))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Color.accentColor)
                     Text("JITerm").font(.title.bold())
                     Text("Linux-терминал на iPhone и iPad").foregroundStyle(.secondary)
                 }

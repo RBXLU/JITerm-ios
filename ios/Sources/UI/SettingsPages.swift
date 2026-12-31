@@ -256,7 +256,7 @@ struct SystemPage: View {
                                 Text("Установить \(distro.title)")
                                 Text(distro.note)
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.secondary)
                             }
                         }
                         .disabled(!canInstall)

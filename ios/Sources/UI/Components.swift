@@ -104,5 +104,5 @@ extension VirtualMachine.State {
 }
 
 func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    bytes.formatted(.byteCount(style: .file).locale(Locale(identifier: "ru_RU")))
 }

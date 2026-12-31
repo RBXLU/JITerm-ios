@@ -70,7 +70,7 @@ struct SnippetsView: View {
                         .foregroundStyle(Color.primary)
                     Text(snippet.command)
                         .font(.footnote.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 8)

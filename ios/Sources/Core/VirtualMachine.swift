@@ -315,7 +315,7 @@ final class VirtualMachine: ObservableObject {
         }
         let message: String
         if status == 0 {
-            message = "Linux выключен. Чтобы запустить его снова, закройте приложение и откройте заново."
+            message = "Чтобы запустить его снова, закройте приложение и откройте заново."
         } else {
             message = "QEMU завершился с ошибкой (код \(status)). Подробности — в журнале QEMU."
         }
@@ -347,7 +347,7 @@ final class VirtualMachine: ObservableObject {
         switch mode {
         case .jit: state = .waitingForJIT
         case .booting: state = .booting; bootStartedAt = Date().addingTimeInterval(-12)
-        case .stopped: state = .stopped(message: "Linux выключен. Чтобы запустить его снова, закройте приложение и откройте заново.")
+        case .stopped: state = .stopped(message: "Чтобы запустить его снова, закройте приложение и откройте заново.")
         case .failed: state = .failed(message: "Не удалось загрузить QEMU: пример сообщения об ошибке.")
         default: state = .running; bootDuration = 18.4; bootStartedAt = Date().addingTimeInterval(-754); bootTarget = .builtIn
         }

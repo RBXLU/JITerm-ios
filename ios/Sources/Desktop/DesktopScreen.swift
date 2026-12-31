@@ -29,8 +29,8 @@ struct DesktopScreen: View {
     private let environments = [
         DesktopOption(id: "openbox", title: "Openbox", note: "Лёгкий: окна, панель, файлы", icon: "macwindow"),
         DesktopOption(id: "i3", title: "i3", note: "Самый быстрый, для клавиатуры", icon: "rectangle.split.2x1"),
-        DesktopOption(id: "xfce", title: "XFCE", note: "Привычный рабочий стол, медленнее", icon: "menubar.dock.rectangle"),
-        DesktopOption(id: "lxqt", title: "LXQt", note: "Рабочий стол на Qt, медленнее", icon: "square.grid.2x2"),
+        DesktopOption(id: "xfce", title: "XFCE", note: "Привычный, но медленнее", icon: "menubar.dock.rectangle"),
+        DesktopOption(id: "lxqt", title: "LXQt", note: "На Qt, тоже медленнее", icon: "square.grid.2x2"),
     ]
 
     var body: some View {

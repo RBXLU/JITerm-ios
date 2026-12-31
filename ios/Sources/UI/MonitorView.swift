@@ -87,6 +87,9 @@ struct MonitorView: View {
     private var stateText: String {
         guard vm.state == .running, let start = vm.bootStartedAt else { return vm.state.title }
         let formatter = DateComponentsFormatter()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "ru_RU")
+        formatter.calendar = calendar
         formatter.unitsStyle = .abbreviated
         formatter.allowedUnits = [.day, .hour, .minute]
         let uptime = formatter.string(from: max(60, Date().timeIntervalSince(start))) ?? ""

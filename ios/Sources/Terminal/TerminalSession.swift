@@ -26,6 +26,8 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
     let terminalView: TerminalView
     private(set) var cols = 0
     private(set) var rows = 0
+    /// Растёт при каждом выводе и смене размера: по нему поиск узнаёт, что строки сдвинулись.
+    private(set) var contentVersion = 0
 
     /// Вызывается при изменении размера окна (для отправки в гостевую систему).
     var onResize: ((TerminalSession) -> Void)?
@@ -55,6 +57,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
         link.onData = { [weak self] data in
             guard let self else { return }
             self.terminalView.feed(byteArray: ArraySlice([UInt8](data)))
+            self.contentVersion += 1
             if !self.hasOutput {
                 self.hasOutput = true
             }
@@ -175,6 +178,7 @@ extension TerminalSession: TerminalViewDelegate {
         guard newCols > 0, newRows > 0, newCols != cols || newRows != rows else { return }
         cols = newCols
         rows = newRows
+        contentVersion += 1
         onResize?(self)
     }
 

@@ -21,6 +21,8 @@ final class TerminalSearch: ObservableObject {
 
     private weak var session: TerminalSession?
     private var overlays: [UIView] = []
+    private var query = ""
+    private var seenVersion = 0
     /// Подсвечиваем только совпадения рядом с текущим: тысячи слоёв тормозили бы прокрутку.
     private static let highlightRadius = 150
 
@@ -28,9 +30,21 @@ final class TerminalSearch: ObservableObject {
     func run(_ query: String, in session: TerminalSession) {
         if self.session !== session { clear() }
         self.session = session
+        self.query = query
+        seenVersion = session.contentVersion
         matches = query.isEmpty ? [] : Self.find(query, in: session.outputLines())
         current = max(0, matches.count - 1)
         show(scroll: true)
+    }
+
+    /// Новый вывод или другой размер окна сдвигают строки — подсветка строится заново.
+    func refreshIfNeeded() {
+        guard let session, !query.isEmpty, session.contentVersion != seenVersion else { return }
+        seenVersion = session.contentVersion
+        let wasLast = current == max(0, matches.count - 1)
+        matches = Self.find(query, in: session.outputLines())
+        current = wasLast ? max(0, matches.count - 1) : min(current, max(0, matches.count - 1))
+        show(scroll: false)
     }
 
     func move(by delta: Int) {
@@ -42,6 +56,7 @@ final class TerminalSearch: ObservableObject {
     func clear() {
         overlays.forEach { $0.removeFromSuperview() }
         overlays = []
+        query = ""
         matches = []
         current = 0
     }
@@ -96,6 +111,7 @@ struct TerminalSearchBar: View {
     let onClose: () -> Void
 
     @State private var query = ""
+    private let refresh = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -134,6 +150,7 @@ struct TerminalSearchBar: View {
         }
         .onChange(of: query) { search.run($0, in: session) }
         .onChange(of: session.id) { _ in search.run(query, in: session) }
+        .onReceive(refresh) { _ in search.refreshIfNeeded() }
         .onDisappear { search.clear() }
     }
 
