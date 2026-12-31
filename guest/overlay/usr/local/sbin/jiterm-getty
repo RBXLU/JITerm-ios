@@ -2,4 +2,7 @@
 # getty для консоли JITerm; если устройства нет (вкладка не подключена) — тихо ждём
 tty="$1"
 [ -c "/dev/$tty" ] || exec sleep 300
-exec /sbin/getty -n -l /usr/local/bin/jiterm-login 0 "$tty" xterm-256color
+# Вкладки 2–4 ждут первого нажатия (приложение шлёт Enter, когда вкладку открывают):
+# лишние bash не замедляют загрузку и не занимают память
+case "$tty" in hvc*) wait=-w ;; *) wait= ;; esac
+exec /sbin/getty $wait -n -l /usr/local/bin/jiterm-login 0 "$tty" xterm-256color

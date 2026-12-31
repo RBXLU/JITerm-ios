@@ -34,16 +34,20 @@ final class AppearanceController: ObservableObject {
         let fontKind = TerminalFont(rawValue: d.string(forKey: SettingsKey.fontName) ?? "") ?? .sfMono
         let cursor = CursorStyleOption(rawValue: d.string(forKey: SettingsKey.cursorStyle) ?? "") ?? .blinkBlock
         let optionMeta = d.bool(forKey: SettingsKey.optionAsMeta)
+        let scrollback = max(100, d.integer(forKey: SettingsKey.scrollback))
+        let keys = TerminalKey.decode(d.string(forKey: SettingsKey.keyBar) ?? "")
         if self.theme != theme { self.theme = theme }
         if self.fontSize != size { self.fontSize = size }
         VirtualMachine.shared.updateIdleTimer()
         // Применяем к терминалам только при реальном изменении (смена шрифта сбрасывает выделение)
-        let signature = "\(theme.rawValue)|\(size)|\(fontKind.rawValue)|\(cursor.rawValue)|\(optionMeta)"
+        let signature = "\(theme.rawValue)|\(size)|\(fontKind.rawValue)|\(cursor.rawValue)|\(optionMeta)|\(scrollback)|\(TerminalKey.encode(keys))"
         guard signature != lastSignature else { return }
         lastSignature = signature
         let font = fontKind.font(size: size)
         for session in VirtualMachine.shared.sessions {
             session.applyAppearance(theme: theme, font: font, cursor: cursor, optionAsMeta: optionMeta)
+            session.setScrollback(scrollback)
+            session.reloadKeyBar(keys: keys, isLight: theme.isLight)
         }
     }
 

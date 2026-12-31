@@ -121,6 +121,18 @@ enum GuestStorage {
         }
     }
 
+    /// Кладёт инструменты из приложения в общую папку: оттуда их ставит jiterm-update.
+    static func exportTools() throws {
+        let fm = FileManager.default
+        let source = Bundle.main.bundleURL.appendingPathComponent("overlay", isDirectory: true)
+        guard fm.fileExists(atPath: source.path) else { throw GuestStorageError.missingResource("overlay") }
+        let root = sharedURL.appendingPathComponent(".jiterm", isDirectory: true)
+        let target = root.appendingPathComponent("tools", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+        try fm.copyItem(at: source, to: target)
+    }
+
     /// Удаляет диск — при следующем запуске система развернётся заново.
     static func resetDisk() throws {
         let fm = FileManager.default

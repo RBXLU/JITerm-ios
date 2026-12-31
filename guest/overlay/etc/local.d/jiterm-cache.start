@@ -1,0 +1,6 @@
+#!/bin/sh
+# OpenRC сохраняет кэш зависимостей только при штатном выключении, а iOS обычно
+# закрывает приложение без него. Сохраняем сразу — следующая загрузка быстрее.
+if [ ! -e /var/cache/rc/deptree ] || [ /run/openrc/deptree -nt /var/cache/rc/deptree ]; then
+    rc-service savecache start >/dev/null 2>&1 || true
+fi

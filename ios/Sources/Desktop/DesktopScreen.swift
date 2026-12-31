@@ -3,7 +3,7 @@
 //  JITerm
 //
 //  Вкладка «Экран»: рабочий стол Linux (XFCE/LXQt/Openbox/i3 через VNC)
-//  и панель клавиш. Пока рабочий стол не запущен — подсказка с кнопками.
+//  и панель клавиш. Пока рабочий стол не запущен — выбор окружения.
 //
 
 import SwiftUI
@@ -11,17 +11,34 @@ import SwiftUI
 struct DesktopScreen: View {
     @EnvironmentObject private var vm: VirtualMachine
     @ObservedObject var model: DesktopModel
-    /// Отправить команду во вкладку терминала 1 и переключиться на неё.
+    @Binding var fullScreen: Bool
+    /// Отправить команду во вкладку терминала и переключиться на неё.
     var runInTerminal: (String) -> Void
 
-    @AppStorage("desktop.geometry") private var geometry = "1280x720"
+    @AppStorage(SettingsKey.desktopGeometry) private var geometry = SettingsDefaults.desktopGeometry
+    @AppStorage(SettingsKey.desktopTrackpad) private var trackpad = false
+    @AppStorage(SettingsKey.desktopFPS) private var fps = SettingsDefaults.desktopFPS
+
+    private struct DesktopOption: Identifiable {
+        let id: String
+        let title: String
+        let note: String
+        let icon: String
+    }
+
+    private let environments = [
+        DesktopOption(id: "openbox", title: "Openbox", note: "Лёгкий: окна, панель, файлы", icon: "macwindow"),
+        DesktopOption(id: "i3", title: "i3", note: "Самый быстрый, для клавиатуры", icon: "rectangle.split.2x1"),
+        DesktopOption(id: "xfce", title: "XFCE", note: "Привычный рабочий стол, медленнее", icon: "menubar.dock.rectangle"),
+        DesktopOption(id: "lxqt", title: "LXQt", note: "Рабочий стол на Qt, медленнее", icon: "square.grid.2x2"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 DesktopHostView(model: model)
                 if !model.isConnected {
-                    placeholder
+                    launcher
                 }
             }
             if model.isConnected {
@@ -29,122 +46,203 @@ struct DesktopScreen: View {
             }
         }
         .background(Color.black)
-        .onAppear { model.connect(port: vm.vncPort) }
+        .foregroundStyle(Color.primary)
+        .onAppear {
+            model.connect(port: vm.vncPort)
+            model.setVisible(true)
+        }
+        .onDisappear { model.setVisible(false) }
         .onChange(of: vm.vncPort) { port in model.connect(port: port) }
+        .onChange(of: model.isConnected) { connected in
+            if !connected { fullScreen = false }
+        }
     }
 
-    // MARK: - Подсказка
+    // MARK: - Выбор окружения
 
-    private var placeholder: some View {
+    private var launcher: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                Image(systemName: "display")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.secondary)
-                Text("Рабочий стол не запущен")
-                    .font(.title3.bold())
-                Text(statusText)
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Рабочий стол")
+                        .font(.title.bold())
+                    Text(statusText)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(spacing: 0) {
+                    ForEach(environments) { item in
+                        environmentRow(item)
+                        if item.id != environments.last?.id {
+                            Divider().padding(.leading, 60)
+                        }
+                    }
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+
+                HStack {
+                    Text("Размер экрана")
+                    Spacer()
+                    Picker("Размер экрана", selection: $geometry) {
+                        ForEach(Self.geometries, id: \.value) { Text($0.title).tag($0.value) }
+                    }
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 50)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+
+                Text("Первый запуск скачивает пакеты: 5–20 минут, ход виден в терминале. Потом рабочий стол откроется здесь сам.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-
-                VStack(spacing: 10) {
-                    desktopButton("XFCE", "Привычный рабочий стол, тяжелее", "xfce")
-                    desktopButton("LXQt", "Лёгкий рабочий стол на Qt", "lxqt")
-                    desktopButton("Openbox", "Очень лёгкий: окна + панель", "openbox")
-                    desktopButton("i3", "Плиточный WM, самый быстрый", "i3")
-                }
-
-                Picker("Разрешение", selection: $geometry) {
-                    Text("1280×720").tag("1280x720")
-                    Text("1024×576").tag("1024x576")
-                    Text("1600×900").tag("1600x900")
-                    Text("Портрет 720×1280").tag("720x1280")
-                }
-                .pickerStyle(.menu)
-
-                Text("Первый запуск ставит пакеты из интернета — это может занять 5–20 минут, прогресс виден во вкладке 1. Под эмуляцией рабочий стол работает медленно: лучше всего — Openbox или i3.\n\nУправление: касание — клик, долгое нажатие — правая кнопка, ведение пальцем — перетаскивание, двумя пальцами — масштаб и прокрутка картинки.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
-            .padding(24)
-            .frame(maxWidth: 460)
+            .padding(20)
+            .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(.systemBackground).opacity(0.97))
+        .background(Color(.systemGroupedBackground))
     }
+
+    private func environmentRow(_ item: DesktopOption) -> some View {
+        Button {
+            runInTerminal("jiterm-desktop \(item.id) \(geometry)")
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.body.weight(.semibold))
+                    Text(item.note).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "play.fill")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 64)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!vm.state.isActive)
+        .opacity(vm.state.isActive ? 1 : 0.4)
+    }
+
+    /// Готовые размеры + подогнанные под этот iPhone (без чёрных полей).
+    static let geometries: [(title: String, value: String)] = {
+        let bounds = UIScreen.main.bounds
+        let long = max(bounds.width, bounds.height), short = min(bounds.width, bounds.height)
+        let bar: CGFloat = 48
+        func size(_ width: CGFloat, _ height: CGFloat) -> String {
+            // Кратно 8 — так удобнее X-серверу
+            "\(Int(width) / 8 * 8)x\(Int(height) / 8 * 8)"
+        }
+        let landscape = size(1344, 1344 * (short - bar) / long)
+        let portrait = size(720, 720 * (long - 150) / short)
+        return [
+            ("1280×720", "1280x720"),
+            ("1024×576, крупнее", "1024x576"),
+            ("1600×900, мельче", "1600x900"),
+            ("Под этот экран, лёжа", landscape),
+            ("Под этот экран, стоя", portrait),
+            ("720×1280, стоя", "720x1280"),
+        ]
+    }()
 
     private var statusText: String {
         switch model.state {
         case .failed(let message): return message
         case .connected: return ""
         default:
-            if !vm.state.isActive { return "Linux не запущен." }
-            return "Запустите рабочий стол кнопкой ниже или командой jiterm-desktop в терминале. JITerm подключится к нему автоматически."
+            return vm.state.isActive
+                ? "Выберите окружение. Чем легче, тем быстрее оно работает."
+                : "Сначала запустите Linux."
         }
-    }
-
-    private func desktopButton(_ title: String, _ subtitle: String, _ id: String) -> some View {
-        Button {
-            runInTerminal("jiterm-desktop \(id) \(geometry)")
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "play.fill")
-            }
-            .padding(12)
-            .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .disabled(!vm.state.isActive)
     }
 
     // MARK: - Панель клавиш
 
     private var keyBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                barButton(systemImage: "keyboard") { model.view?.toggleKeyboard() }
-                barButton("Esc") { model.tap(Keysym.escape) }
-                barButton("Tab") { model.tap(Keysym.tab) }
-                toggle("Ctrl", $model.ctrl)
-                toggle("Alt", $model.alt)
-                toggle("Shift", $model.shift)
-                toggle("❖", $model.superKey)
-                barButton(systemImage: "arrow.left") { model.tap(Keysym.left) }
-                barButton(systemImage: "arrow.up") { model.tap(Keysym.up) }
-                barButton(systemImage: "arrow.down") { model.tap(Keysym.down) }
-                barButton(systemImage: "arrow.right") { model.tap(Keysym.right) }
-                barButton(systemImage: "chevron.up.2") { model.scroll(up: true) }
-                barButton(systemImage: "chevron.down.2") { model.scroll(up: false) }
-                barButton(systemImage: "doc.on.clipboard") {
-                    if let text = UIPasteboard.general.string { model.type(text) }
-                }
-                Menu {
-                    ForEach(1...12, id: \.self) { n in
-                        Button("F\(n)") { model.tap(Keysym.function(n)) }
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    barButton(systemImage: "keyboard", label: "Клавиатура") { model.view?.toggleKeyboard() }
+                    toggle("Ctrl", $model.ctrl)
+                    toggle("Alt", $model.alt)
+                    toggle("Shift", $model.shift)
+                    toggle("❖", $model.superKey, label: "Super")
+                    barButton("Esc") { model.tap(Keysym.escape) }
+                    barButton("Tab") { model.tap(Keysym.tab) }
+                    barButton(systemImage: "arrow.left", label: "Влево") { model.tap(Keysym.left) }
+                    barButton(systemImage: "arrow.up", label: "Вверх") { model.tap(Keysym.up) }
+                    barButton(systemImage: "arrow.down", label: "Вниз") { model.tap(Keysym.down) }
+                    barButton(systemImage: "arrow.right", label: "Вправо") { model.tap(Keysym.right) }
+                    barButton(systemImage: "doc.on.clipboard", label: "Вставить") {
+                        if let text = UIPasteboard.general.string { model.type(text) }
                     }
-                    Button("Delete") { model.tap(Keysym.delete) }
-                    Button("Home") { model.tap(Keysym.home) }
-                    Button("End") { model.tap(Keysym.end) }
-                    Button("Ctrl+Alt+T (терминал)") { model.client?.tap(UInt32(Character("t").asciiValue!), modifiers: [Keysym.control, Keysym.alt]) }
-                } label: {
-                    Text("F…").font(.system(size: 14, weight: .semibold)).frame(minWidth: 36, minHeight: 32)
-                        .background(Color.secondary.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
+                    Menu {
+                        ForEach(1...12, id: \.self) { n in
+                            Button("F\(n)") { model.tap(Keysym.function(n)) }
+                        }
+                        Button("Delete") { model.tap(Keysym.delete) }
+                        Button("Home") { model.tap(Keysym.home) }
+                        Button("End") { model.tap(Keysym.end) }
+                    } label: {
+                        Text("F1–12").modifier(BarKey(active: false))
+                    }
                 }
+                .padding(.leading, 8)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            barButton(systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      label: fullScreen ? "Выйти из полного экрана" : "На весь экран") {
+                withAnimation(.easeInOut(duration: 0.2)) { fullScreen.toggle() }
+            }
+            Menu {
+                Picker("Управление", selection: $trackpad) {
+                    Label("Касание", systemImage: "hand.tap").tag(false)
+                    Label("Трекпад", systemImage: "rectangle.and.hand.point.up.left").tag(true)
+                }
+                Picker("Частота кадров", selection: $fps) {
+                    Text("15 кадров/с — экономнее").tag(15)
+                    Text("30 кадров/с").tag(30)
+                }
+                Section {
+                    Button { model.scroll(up: true) } label: { Label("Прокрутить вверх", systemImage: "chevron.up.2") }
+                    Button { model.scroll(up: false) } label: { Label("Прокрутить вниз", systemImage: "chevron.down.2") }
+                }
+                Button(role: .destructive) {
+                    runInTerminal("jiterm-desktop stop")
+                } label: {
+                    Label("Остановить рабочий стол", systemImage: "stop.fill")
+                }
+            } label: {
+                Image(systemName: "ellipsis").modifier(BarKey(active: false))
+            }
+            .accessibilityLabel("Настройки рабочего стола")
+            .padding(.trailing, 8)
         }
+        .frame(height: 48)
         .background(Color(.secondarySystemBackground))
     }
 
-    private func barButton(_ title: String = "", systemImage: String? = nil, action: @escaping () -> Void) -> some View {
+    private struct BarKey: ViewModifier {
+        let active: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(active ? Color.white : Color.primary)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 42, minHeight: 36)
+                .background(active ? AppColor.action : Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+    }
+
+    private func barButton(_ title: String = "", systemImage: String? = nil, label: String? = nil,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {
                 if let systemImage {
@@ -153,25 +251,20 @@ struct DesktopScreen: View {
                     Text(title)
                 }
             }
-            .font(.system(size: 14, weight: .semibold))
-            .frame(minWidth: 36, minHeight: 32)
-            .padding(.horizontal, 4)
-            .background(Color.secondary.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
+            .modifier(BarKey(active: false))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label ?? title)
     }
 
-    private func toggle(_ title: String, _ binding: Binding<Bool>) -> some View {
+    private func toggle(_ title: String, _ binding: Binding<Bool>, label: String? = nil) -> some View {
         Button {
             binding.wrappedValue.toggle()
         } label: {
-            Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(minWidth: 40, minHeight: 32)
-                .padding(.horizontal, 4)
-                .background(binding.wrappedValue ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.2),
-                            in: RoundedRectangle(cornerRadius: 7))
+            Text(title).modifier(BarKey(active: binding.wrappedValue))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label ?? title)
+        .accessibilityAddTraits(binding.wrappedValue ? .isSelected : [])
     }
 }

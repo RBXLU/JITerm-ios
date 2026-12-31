@@ -58,12 +58,19 @@ final class VirtualMachine: ObservableObject {
     private var qmp: LoopbackLink?
     private var jitTimer: Timer?
     private var stuckCPUReports = 0
+    private var agentReady = false
+    private var runningWorkItem: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
         for session in sessions {
             session.onResize = { [weak self] s in self?.sendResize(s) }
         }
+        sessions[0].onOutput = { [weak self] _ in self?.consoleDidPrint() }
+        // iOS вот-вот закроет приложение из-за памяти — пусть Linux успеет записать данные
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .sink { [weak self] _ in self?.control?.send("sync\n") }
+            .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.control?.send("sync\n") }
             .store(in: &cancellables)
@@ -193,6 +200,7 @@ final class VirtualMachine: ObservableObject {
         // Ответы QMP пишем в журнал: по ним видно, работает ли ВМ
         qmp.onData = { [weak self] data in
             guard let text = String(data: data, encoding: .utf8) else { return }
+            if text.contains("\"RESET\"") { self?.guestDidReset() }
             if text.contains("PC=") {
                 // Ответ на «info registers»: оставляем только адреса команд всех CPU
                 let pcs = text.components(separatedBy: CharacterSet(charactersIn: " \\n\"")).filter { $0.hasPrefix("PC=") }
@@ -247,14 +255,56 @@ final class VirtualMachine: ObservableObject {
     private func handleControl(_ data: Data) {
         guard let text = String(data: data, encoding: .utf8) else { return }
         for line in text.split(whereSeparator: \.isNewline) where line.trimmingCharacters(in: .whitespaces) == "ready" {
-            if state == .booting {
-                state = .running
-                if let start = bootStartedAt {
-                    bootDuration = Date().timeIntervalSince(start)
-                }
-            }
             syncGuest()
+            if state == .booting {
+                // Агент стартует чуть раньше, чем появляется приглашение: «готово» —
+                // когда консоль после этого что-то напечатала (или через 12 с)
+                agentReady = true
+                scheduleRunning(after: 12)
+            }
         }
+    }
+
+    /// Linux перезагружается (reboot или аппаратный сброс).
+    private func guestDidReset() {
+        guard state.isActive else { return }
+        agentReady = false
+        runningWorkItem?.cancel()
+        bootStartedAt = Date()
+        state = .booting
+        sessions.dropFirst().forEach { $0.expectNewLogin() }
+    }
+
+    private func consoleDidPrint() {
+        guard state == .booting, agentReady else { return }
+        scheduleRunning(after: 0.4)
+    }
+
+    private func scheduleRunning(after delay: TimeInterval) {
+        runningWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.becomeRunning() }
+        runningWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func becomeRunning() {
+        guard state == .booting else { return }
+        state = .running
+        if let start = bootStartedAt {
+            let duration = Date().timeIntervalSince(start)
+            bootDuration = duration
+            UserDefaults.standard.set(duration, forKey: SettingsKey.lastBootDuration)
+        }
+        // Открытые с прошлого раза вкладки 2–4 ждут первого нажатия
+        let open = (UserDefaults.standard.string(forKey: "ui.openTabs") ?? "0").split(separator: ",").compactMap { Int($0) }
+        for session in sessions.dropFirst() where open.contains(session.id) {
+            session.wake()
+        }
+    }
+
+    /// Сколько заняла прошлая загрузка (0 — ещё не было).
+    var expectedBootDuration: TimeInterval {
+        UserDefaults.standard.double(forKey: SettingsKey.lastBootDuration)
     }
 
     private func qemuDidExit(status: Int32) {
@@ -297,9 +347,9 @@ final class VirtualMachine: ObservableObject {
         switch mode {
         case .jit: state = .waitingForJIT
         case .booting: state = .booting; bootStartedAt = Date().addingTimeInterval(-12)
-        case .terminal, .settings, .desktop: state = .running; bootDuration = 18.4; bootTarget = .builtIn
         case .stopped: state = .stopped(message: "Linux выключен. Чтобы запустить его снова, закройте приложение и откройте заново.")
         case .failed: state = .failed(message: "Не удалось загрузить QEMU: пример сообщения об ошибке.")
+        default: state = .running; bootDuration = 18.4; bootStartedAt = Date().addingTimeInterval(-754); bootTarget = .builtIn
         }
         jitEnabled = mode != .jit
     }
@@ -354,7 +404,8 @@ final class VirtualMachine: ObservableObject {
 
 enum QemuArguments {
     static func kernelCommandLine(_ config: VMConfiguration, target: BootTarget) -> String {
-        var parts = [target.baseCmdline]
+        // Защита от Spectre внутри личной ВМ не нужна, а запуск программ без неё быстрее
+        var parts = [target.baseCmdline, "mitigations=off"]
         if !config.verboseBoot {
             parts += ["quiet", "loglevel=3"]
         }

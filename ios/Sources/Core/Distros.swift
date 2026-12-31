@@ -79,6 +79,11 @@ enum DistroCatalog {
         .sorted { $0.title < $1.title }
     }
 
+    /// Название системы по её идентификатору.
+    static func title(for id: String) -> String {
+        id == BootTarget.builtInID ? BootTarget.builtIn.title : installed().first { $0.id == id }?.title ?? id
+    }
+
     static func directory(for id: String) -> URL {
         rootURL.appendingPathComponent(id, isDirectory: true)
     }

@@ -18,6 +18,10 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
     @Published private(set) var title: String
     @Published private(set) var isConnected = false
     @Published private(set) var hasOutput = false
+    /// Имя, которое дал вкладке пользователь (пусто — автоматическое).
+    @Published var customTitle: String {
+        didSet { UserDefaults.standard.set(customTitle, forKey: "ui.tabName.\(id)") }
+    }
 
     let terminalView: TerminalView
     private(set) var cols = 0
@@ -25,19 +29,24 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
 
     /// Вызывается при изменении размера окна (для отправки в гостевую систему).
     var onResize: ((TerminalSession) -> Void)?
-    /// Вызывается при первом выводе в этой консоли.
-    var onFirstOutput: ((TerminalSession) -> Void)?
+    /// Вызывается при каждом выводе в этой консоли.
+    var onOutput: ((TerminalSession) -> Void)?
 
     private var link: LoopbackLink?
+    private lazy var keyBar = KeyBar(session: self)
 
     init(id: Int, title: String, device: String) {
         self.id = id
         self.device = device
         self.defaultTitle = title
         self.title = title
+        self.customTitle = UserDefaults.standard.string(forKey: "ui.tabName.\(id)") ?? ""
         self.terminalView = TerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), font: nil)
         super.init()
         terminalView.terminalDelegate = self
+        // Без этого при появлении клавиатуры старый кадр сплющивался по высоте
+        terminalView.contentMode = .redraw
+        terminalView.inputAccessoryView = keyBar
     }
 
     func connect(port: UInt16) {
@@ -48,8 +57,8 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
             self.terminalView.feed(byteArray: ArraySlice([UInt8](data)))
             if !self.hasOutput {
                 self.hasOutput = true
-                self.onFirstOutput?(self)
             }
+            self.onOutput?(self)
         }
         link.onStateChange = { [weak self] state in
             self?.isConnected = (state == .connected)
@@ -71,6 +80,65 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable {
 
     func send(bytes: [UInt8]) {
         link?.send(Data(bytes))
+    }
+
+    /// Название для вкладки: своё → от программы → «Терминал N».
+    var displayTitle: String {
+        if !customTitle.isEmpty { return customTitle }
+        return title == defaultTitle ? "Терминал \(id + 1)" : title
+    }
+
+    /// Клавиша с панели над клавиатурой.
+    func press(_ key: TerminalKey) {
+        if let symbol = key.symbol {
+            terminalView.insertText(symbol)
+            return
+        }
+        guard let bytes = key.bytes(applicationCursor: terminalView.getTerminal().applicationCursor,
+                                    ctrl: terminalView.controlModifier,
+                                    alt: terminalView.metaModifier) else { return }
+        send(bytes: bytes)
+        terminalView.controlModifier = false
+        terminalView.metaModifier = false
+    }
+
+    /// Консоль 2–4 входит в систему по первому Enter — «будим» её, пока она молчит.
+    func wake(attempts: Int = 4) {
+        guard !hasOutput, attempts > 0 else { return }
+        send(text: "\r")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            self?.wake(attempts: attempts - 1)
+        }
+    }
+
+    /// После перезагрузки Linux консоль снова ждёт первого Enter.
+    func expectNewLogin() { hasOutput = false }
+
+    /// Все строки вкладки вместе с историей прокрутки.
+    func outputLines() -> [String] {
+        let data = terminalView.getTerminal().getBufferAsData()
+        return String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\0", with: " ")
+            .components(separatedBy: "\n")
+    }
+
+    /// Сохраняет вывод во временный файл, чтобы поделиться им.
+    func exportOutput() throws -> URL {
+        var lines = outputLines()
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("jiterm-\(id + 1).txt")
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    func setScrollback(_ lines: Int) {
+        let terminal = terminalView.getTerminal()
+        guard terminal.options.scrollback != lines else { return }
+        terminal.changeHistorySize(lines)
+    }
+
+    func reloadKeyBar(keys: [TerminalKey], isLight: Bool) {
+        keyBar.reload(keys: keys, isLight: isLight)
     }
 
     func paste() {

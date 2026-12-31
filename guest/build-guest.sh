@@ -92,7 +92,7 @@ log "Пакеты: ${PACKAGES[*]}"
 apk_add add "${PACKAGES[@]}"
 
 log "Настройка системы"
-cp -a "$HERE/overlay/." "$ROOT/"
+cp -a --no-preserve=ownership "$HERE/overlay/." "$ROOT/"
 chmod 700 "$ROOT/root"
 
 echo jiterm > "$ROOT/etc/hostname"
@@ -115,11 +115,14 @@ echo '/bin/bash' >> "$ROOT/etc/shells"
 sed -i 's|^#\?rc_parallel=.*|rc_parallel="YES"|' "$ROOT/etc/rc.conf" || true
 
 chroot "$ROOT" /bin/sh -e <<'EOF'
-for s in devfs dmesg mdev hwdrivers; do rc-update add $s sysinit; done
-for s in modules sysctl hostname bootmisc seedrng networking; do
+for s in devfs dmesg mdev; do rc-update add $s sysinit; done
+for s in modules sysctl hostname bootmisc seedrng; do
     [ -e /etc/init.d/$s ] && rc-update add $s boot
 done
-for s in jiterm-agent local; do rc-update add $s default; done
+# Сеть — в default: он запускается параллельно со входом в терминал (см. inittab)
+for s in jiterm-agent networking local; do rc-update add $s default; done
+# Состав устройств ВМ известен, поэтому вместо перебора (hwdrivers) — готовый список
+printf '%s\n' virtio_net virtio_rng 9pnet_virtio 9p >> /etc/modules
 for s in mount-ro killprocs savecache; do rc-update add $s shutdown; done
 ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 # pip/venv: разрешить pip install вне venv (это личная песочница)

@@ -37,32 +37,31 @@ struct RootView: View {
 /// Показывается, если автозапуск выключен.
 struct StartView: View {
     @EnvironmentObject private var vm: VirtualMachine
+    @AppStorage(SettingsKey.bootDistro) private var bootDistro = BootTarget.builtInID
     @State private var showSettings = false
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 12) {
             Spacer()
             Image(systemName: "terminal.fill")
-                .font(.system(size: 64, weight: .semibold))
-                .foregroundStyle(.green)
+                .font(.system(size: 56, weight: .medium))
+                .foregroundStyle(Color.accentColor)
             Text("JITerm")
                 .font(.largeTitle.bold())
-            Text("Alpine Linux · aarch64 · QEMU JIT")
+            Text(DistroCatalog.title(for: bootDistro))
                 .foregroundStyle(.secondary)
+            Spacer()
             Button {
                 vm.start()
             } label: {
                 Label("Запустить Linux", systemImage: "play.fill")
-                    .font(.headline)
-                    .frame(maxWidth: 280)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
+            .buttonStyle(PrimaryButtonStyle())
             Button("Настройки") { showSettings = true }
-            Spacer()
+                .buttonStyle(SecondaryButtonStyle())
         }
-        .padding()
+        .frame(maxWidth: 420)
+        .padding(20)
         .sheet(isPresented: $showSettings) { SettingsView() }
     }
 }

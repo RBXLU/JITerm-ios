@@ -8,6 +8,7 @@ import UIKit
 
 enum TerminalTheme: String, CaseIterable, Identifiable {
     case tokyoNight, dracula, gruvbox, nord, solarizedDark, oneDark, matrix, solarizedLight
+    case catppuccin, rosePine, monokai, midnight, githubLight
 
     var id: String { rawValue }
 
@@ -21,10 +22,15 @@ enum TerminalTheme: String, CaseIterable, Identifiable {
         case .oneDark: return "One Dark"
         case .matrix: return "Matrix"
         case .solarizedLight: return "Solarized Light"
+        case .catppuccin: return "Catppuccin"
+        case .rosePine: return "Rosé Pine"
+        case .monokai: return "Monokai"
+        case .midnight: return "Midnight"
+        case .githubLight: return "GitHub Light"
         }
     }
 
-    var isLight: Bool { self == .solarizedLight }
+    var isLight: Bool { self == .solarizedLight || self == .githubLight }
 
     /// background, foreground, cursor, selection, затем 16 цветов ANSI.
     private var hex: (bg: UInt32, fg: UInt32, cursor: UInt32, selection: UInt32, ansi: [UInt32]) {
@@ -61,6 +67,27 @@ enum TerminalTheme: String, CaseIterable, Identifiable {
             return (0xfdf6e3, 0x657b83, 0x586e75, 0xeee8d5,
                     [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
                      0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3])
+        case .catppuccin:
+            return (0x1e1e2e, 0xcdd6f4, 0xf5e0dc, 0x45475a,
+                    [0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
+                     0x585b70, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8])
+        case .rosePine:
+            return (0x191724, 0xe0def4, 0xebbcba, 0x403d52,
+                    [0x26233a, 0xeb6f92, 0x9ccfd8, 0xf6c177, 0x31748f, 0xc4a7e7, 0xebbcba, 0xe0def4,
+                     0x6e6a86, 0xeb6f92, 0x9ccfd8, 0xf6c177, 0x31748f, 0xc4a7e7, 0xebbcba, 0xe0def4])
+        case .monokai:
+            return (0x272822, 0xf8f8f2, 0xf8f8f0, 0x49483e,
+                    [0x272822, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf8f8f2,
+                     0x75715e, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf9f8f5])
+        case .midnight:
+            // Чистый чёрный: на OLED-экранах такие пиксели выключены
+            return (0x000000, 0xe6e6e6, 0xffffff, 0x3a3a3c,
+                    [0x1c1c1e, 0xff6961, 0x5fd38d, 0xffd60a, 0x6cb0ff, 0xda8fff, 0x70d7ff, 0xd1d1d6,
+                     0x636366, 0xff8a84, 0x7ee2a8, 0xffe14d, 0x8fc4ff, 0xe5b0ff, 0x9ce4ff, 0xffffff])
+        case .githubLight:
+            return (0xffffff, 0x1f2328, 0x0969da, 0xb6d7ff,
+                    [0x24292f, 0xcf222e, 0x116329, 0x4d2d00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781,
+                     0x57606a, 0xa40e26, 0x1a7f37, 0x633c01, 0x218bff, 0xa475f9, 0x3192aa, 0x8c959f])
         }
     }
 

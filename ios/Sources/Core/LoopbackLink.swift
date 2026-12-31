@@ -33,6 +33,14 @@ final class LoopbackLink {
     private var pending = Data()
     private var thread: Thread?
 
+    /// Принятые, но ещё не показанные данные. Главная очередь забирает их пачками:
+    /// при большом выводе (сборка, `cat` большого файла) интерфейс не подвисает.
+    private var inbox: [Data] = []
+    private var inboxBytes = 0
+    private var drainScheduled = false
+    private static let batchBytes = 64 * 1024
+    private static let highWater = 512 * 1024
+
     init(name: String, port: UInt16) {
         self.name = name
         self.port = port
@@ -96,6 +104,48 @@ final class LoopbackLink {
         DispatchQueue.main.async { self.onStateChange?(newState) }
     }
 
+    /// Кладёт данные в очередь на показ. Если интерфейс не успевает, чтение
+    /// притормаживает — гость ждёт, а память не растёт.
+    private func deliver(_ chunk: Data) {
+        lock.lock()
+        inbox.append(chunk)
+        inboxBytes += chunk.count
+        let schedule = !drainScheduled
+        drainScheduled = true
+        lock.unlock()
+        if schedule {
+            DispatchQueue.main.async { self.drain() }
+        }
+        while true {
+            lock.lock()
+            let wait = inboxBytes > Self.highWater && !stopped
+            lock.unlock()
+            guard wait else { break }
+            usleep(4_000)
+        }
+    }
+
+    private func drain() {
+        lock.lock()
+        var batch = Data()
+        var taken = 0
+        for chunk in inbox {
+            batch.append(chunk)
+            taken += 1
+            if batch.count >= Self.batchBytes { break }
+        }
+        inbox.removeFirst(taken)
+        inboxBytes -= batch.count
+        let more = !inbox.isEmpty
+        drainScheduled = more
+        lock.unlock()
+        if !batch.isEmpty { onData?(batch) }
+        // Между пачками главная очередь успевает обработать касания
+        if more {
+            DispatchQueue.main.async { self.drain() }
+        }
+    }
+
     private func log(_ message: String) {
         print("JITerm link[\(name):\(port)]: \(message)")
     }
@@ -136,7 +186,7 @@ final class LoopbackLink {
                     }
                     total += n
                     let chunk = Data(buffer[0..<n])
-                    DispatchQueue.main.async { self.onData?(chunk) }
+                    deliver(chunk)
                 } else if n < 0 && errno == EINTR {
                     continue
                 } else {

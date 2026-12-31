@@ -7,6 +7,10 @@
 //  Поддерживаются кодировки Raw и CopyRect и псевдокодировка DesktopSize;
 //  по локальному соединению этого достаточно.
 //
+//  Следующий кадр запрашивается только после показа предыдущего и не чаще
+//  заданной частоты: Xvnc внутри эмуляции не тратит процессор на кадры,
+//  которых никто не увидит. Когда вкладка скрыта, обмен останавливается.
+//
 
 import CoreGraphics
 import Foundation
@@ -32,14 +36,41 @@ final class VNCClient {
     private var stopped = true
     private var thread: Thread?
 
+    // Буфер кадра: к нему обращается только поток чтения, поэтому без блокировок
     private var width = 0
     private var height = 0
-    private var framebuffer = [UInt8]()
-    private var renderScheduled = false
-    private var buttons: UInt8 = 0
+    private var framebuffer: UnsafeMutableRawPointer?
+    private var needsFullUpdate = false
+
+    /// Пауза (вкладка скрыта или приложение свёрнуто).
+    private let gate = NSCondition()
+    private var paused = false
+    private var frameInterval: TimeInterval = 1.0 / 30
 
     init(port: UInt16) {
         self.port = port
+    }
+
+    deinit { framebuffer?.deallocate() }
+
+    func setPaused(_ value: Bool) {
+        gate.lock()
+        paused = value
+        gate.broadcast()
+        gate.unlock()
+    }
+
+    func setFrameRate(_ fps: Int) {
+        gate.lock()
+        frameInterval = 1.0 / Double(max(5, min(60, fps)))
+        gate.unlock()
+    }
+
+    /// Ждёт, пока снимут паузу или остановят клиент.
+    private func waitWhilePaused() {
+        gate.lock()
+        while paused && !isStopped { gate.wait() }
+        gate.unlock()
     }
 
     // MARK: - Публичный API
@@ -61,12 +92,14 @@ final class VNCClient {
         stopped = true
         if fd >= 0 { shutdown(fd, SHUT_RDWR) }
         lock.unlock()
+        gate.lock()
+        gate.broadcast()
+        gate.unlock()
     }
 
     /// Абсолютное положение мыши в пикселях рабочего стола + кнопки
     /// (бит 0 — левая, 1 — средняя, 2 — правая, 3/4 — колесо вверх/вниз).
     func pointer(x: Int, y: Int, buttons: UInt8) {
-        self.buttons = buttons
         let px = UInt16(clamping: max(0, x)), py = UInt16(clamping: max(0, y))
         send([5, buttons, UInt8(px >> 8), UInt8(px & 0xff), UInt8(py >> 8), UInt8(py & 0xff)])
     }
@@ -136,6 +169,8 @@ final class VNCClient {
     private func run() {
         var announcedWaiting = false
         while !isStopped {
+            waitWhilePaused()
+            if isStopped { break }
             if !announcedWaiting { setState(.connecting) }
             let s = LoopbackLink.connectLoopback(port: port)
             if s < 0 {
@@ -252,9 +287,16 @@ final class VNCClient {
             let type = try readExact(s, 1)[0]
             switch type {
             case 0:
+                let started = Date()
                 try readFramebufferUpdate(s)
-                scheduleRender()
-                requestUpdate(s, incremental: true)
+                publishFrame()
+                gate.lock()
+                let rest = frameInterval - Date().timeIntervalSince(started)
+                gate.unlock()
+                if rest > 0 { usleep(useconds_t(rest * 1_000_000)) }
+                waitWhilePaused()
+                requestUpdate(s, incremental: !needsFullUpdate)
+                needsFullUpdate = false
             case 1: // SetColourMapEntries — не используется в true color
                 let b = try readExact(s, 5)
                 _ = try readExact(s, u16(b, 3) * 6)
@@ -272,19 +314,18 @@ final class VNCClient {
     }
 
     private func requestUpdate(_ s: Int32, incremental: Bool) {
-        lock.lock()
         let w = width, h = height
-        lock.unlock()
         LoopbackLink.writeAll(s, Data([3, incremental ? 1 : 0, 0, 0, 0, 0,
                                        UInt8(w >> 8), UInt8(w & 0xff), UInt8(h >> 8), UInt8(h & 0xff)]))
     }
 
     private func resize(width w: Int, height h: Int) {
-        lock.lock()
+        framebuffer?.deallocate()
         width = w
         height = h
-        framebuffer = [UInt8](repeating: 0, count: w * h * 4)
-        lock.unlock()
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: max(1, w * h * 4), alignment: 16)
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: max(1, w * h * 4))
+        framebuffer = buffer
     }
 
     private func readFramebufferUpdate(_ s: Int32) throws {
@@ -302,6 +343,7 @@ final class VNCClient {
                 copyRect(fromX: u16(src, 0), fromY: u16(src, 2), x: x, y: y, w: w, h: h)
             case -223: // DesktopSize
                 resize(width: w, height: h)
+                needsFullUpdate = true
                 DispatchQueue.main.async { self.onStateChange?(.connected(width: w, height: h, name: "")) }
             default:
                 throw RFBError.protocolError("VNC: неподдерживаемая кодировка \(encoding)")
@@ -311,71 +353,44 @@ final class VNCClient {
 
     private func readRaw(_ s: Int32, x: Int, y: Int, w: Int, h: Int) throws {
         let rowBytes = w * 4
-        lock.lock()
-        let fbWidth = width, fbHeight = height
-        lock.unlock()
-        guard x + w <= fbWidth, y + h <= fbHeight else {
+        guard let framebuffer, x + w <= width, y + h <= height else {
             // Прямоугольник за пределами буфера — дочитываем и пропускаем
             _ = try readExact(s, rowBytes * h)
             return
         }
-        var row = [UInt8](repeating: 0, count: rowBytes)
-        for line in 0..<h {
-            try row.withUnsafeMutableBytes { try readInto(s, $0.baseAddress!, rowBytes) }
-            lock.lock()
-            let offset = ((y + line) * width + x) * 4
-            if offset + rowBytes <= framebuffer.count {
-                framebuffer.withUnsafeMutableBytes { dst in
-                    row.withUnsafeBytes { src in
-                        (dst.baseAddress! + offset).copyMemory(from: src.baseAddress!, byteCount: rowBytes)
-                    }
-                }
+        guard rowBytes > 0, h > 0 else { return }
+        // Читаем из сокета сразу в кадр, без промежуточных копий
+        if w == width {
+            try readInto(s, framebuffer + y * width * 4, rowBytes * h)
+        } else {
+            for line in 0..<h {
+                try readInto(s, framebuffer + ((y + line) * width + x) * 4, rowBytes)
             }
-            lock.unlock()
         }
     }
 
     private func copyRect(fromX sx: Int, fromY sy: Int, x: Int, y: Int, w: Int, h: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard sx + w <= width, sy + h <= height, x + w <= width, y + h <= height else { return }
-        let rowBytes = w * 4
-        var temp = [UInt8](repeating: 0, count: rowBytes * h)
-        for line in 0..<h {
-            let src = ((sy + line) * width + sx) * 4
-            temp.replaceSubrange(line * rowBytes..<(line + 1) * rowBytes, with: framebuffer[src..<src + rowBytes])
-        }
-        for line in 0..<h {
-            let dst = ((y + line) * width + x) * 4
-            framebuffer.replaceSubrange(dst..<dst + rowBytes, with: temp[line * rowBytes..<(line + 1) * rowBytes])
+        guard let framebuffer, sx + w <= width, sy + h <= height, x + w <= width, y + h <= height else { return }
+        // Порядок строк — чтобы не затереть ещё не скопированное
+        let lines = y > sy ? Array((0..<h).reversed()) : Array(0..<h)
+        for line in lines {
+            memmove(framebuffer + ((y + line) * width + x) * 4,
+                    framebuffer + ((sy + line) * width + sx) * 4,
+                    w * 4)
         }
     }
 
-    /// Не чаще ~30 кадров в секунду собираем CGImage и отдаём на экран.
-    private func scheduleRender() {
-        lock.lock()
-        if renderScheduled {
-            lock.unlock()
-            return
-        }
-        renderScheduled = true
-        lock.unlock()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.033) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.renderScheduled = false
-            let w = self.width, h = self.height
-            let data = Data(self.framebuffer)
-            self.lock.unlock()
-            guard w > 0, h > 0, let provider = CGDataProvider(data: data as CFData) else { return }
-            let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-            if let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
-                                   bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: info, provider: provider, decode: nil,
-                                   shouldInterpolate: true, intent: .defaultIntent) {
-                self.onFrame?(image)
-            }
-        }
+    /// Собирает картинку из буфера и отдаёт её на экран.
+    private func publishFrame() {
+        guard let framebuffer, width > 0, height > 0 else { return }
+        let data = Data(bytes: framebuffer, count: width * height * 4)
+        guard let provider = CGDataProvider(data: data as CFData) else { return }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: info, provider: provider, decode: nil,
+                                  shouldInterpolate: true, intent: .defaultIntent) else { return }
+        DispatchQueue.main.async { self.onFrame?(image) }
     }
 }
 

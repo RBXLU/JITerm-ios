@@ -3,12 +3,18 @@
 //  JITerm
 //
 //  Показ рабочего стола Linux (кадры от VNCClient) и управление:
+//  Режим «касание»:
 //  • касание — клик левой кнопкой, долгое нажатие — правой;
-//  • ведение одним пальцем — перетаскивание (зажатая левая кнопка);
-//  • два пальца — прокрутка/масштаб картинки (щипок);
+//  • ведение одним пальцем — перетаскивание (зажатая левая кнопка).
+//  Режим «трекпад» (для мелких элементов):
+//  • ведение двигает курсор, касание кликает там, где он стоит;
+//  • долгое нажатие и ведение — перетаскивание.
+//  В обоих режимах: касание двумя пальцами — правая кнопка, ведение двумя —
+//  колесо мыши (в увеличенной картинке — её прокрутка), щипок — масштаб;
 //  • экранная и аппаратная клавиатура → X11 keysym'ы.
 //
 
+import Combine
 import SwiftUI
 import UIKit
 
@@ -24,7 +30,39 @@ final class DesktopModel: ObservableObject {
     private(set) var client: VNCClient?
     private var port: UInt16?
     private var lastImage: CGImage?
+    private var screenVisible = false
+    private var appActive = true
+    private var cancellables = Set<AnyCancellable>()
     weak var view: DesktopView?
+
+    private init() {
+        let center = NotificationCenter.default
+        center.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in self?.appActive = false; self?.updatePause() }
+            .store(in: &cancellables)
+        center.publisher(for: UIApplication.willEnterForegroundNotification)
+            .sink { [weak self] _ in self?.appActive = true; self?.updatePause() }
+            .store(in: &cancellables)
+        center.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applySettings() }
+            .store(in: &cancellables)
+    }
+
+    /// Вкладка «Экран» открыта или скрыта: в скрытой кадры не запрашиваем.
+    func setVisible(_ visible: Bool) {
+        screenVisible = visible
+        updatePause()
+    }
+
+    private func updatePause() {
+        client?.setPaused(!(screenVisible && appActive))
+    }
+
+    private func applySettings() {
+        client?.setFrameRate(UserDefaults.standard.integer(forKey: SettingsKey.desktopFPS))
+        view?.trackpad = UserDefaults.standard.bool(forKey: SettingsKey.desktopTrackpad)
+    }
 
     var isConnected: Bool {
         if case .connected = state { return true }
@@ -52,6 +90,8 @@ final class DesktopModel: ObservableObject {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         self.client = client
+        applySettings()
+        updatePause()
         client.start()
     }
 
@@ -65,6 +105,7 @@ final class DesktopModel: ObservableObject {
     func attach(_ view: DesktopView) {
         self.view = view
         view.model = self
+        view.trackpad = UserDefaults.standard.bool(forKey: SettingsKey.desktopTrackpad)
         if let image = lastImage {
             view.show(image)
         }
@@ -103,7 +144,16 @@ final class DesktopView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelega
     private let canvas = UIView()
     private let keyInput = DesktopKeyInput()
     private var framebufferSize = CGSize.zero
-    private var lastPointer = CGPoint.zero
+    /// Положение курсора в пикселях рабочего стола.
+    private var cursor = CGPoint.zero
+    private var lastPan = CGPoint.zero
+    private var wheelRemainder: CGFloat = 0
+    private var lastSend = Date.distantPast
+    private let wheelPan = UIPanGestureRecognizer()
+
+    var trackpad = false {
+        didSet { updateGestures() }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -134,9 +184,15 @@ final class DesktopView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelega
         drag.minimumNumberOfTouches = 1
         drag.maximumNumberOfTouches = 1
         tap.require(toFail: longPress)
-        for g in [tap, longPress, drag] as [UIGestureRecognizer] {
+        let secondary = UITapGestureRecognizer(target: self, action: #selector(handleSecondaryTap(_:)))
+        secondary.numberOfTouchesRequired = 2
+        wheelPan.addTarget(self, action: #selector(handleWheel(_:)))
+        wheelPan.minimumNumberOfTouches = 2
+        wheelPan.maximumNumberOfTouches = 2
+        for g in [tap, longPress, drag, secondary, wheelPan] as [UIGestureRecognizer] {
             g.delegate = self
-            canvas.addGestureRecognizer(g)
+            // На самом scrollView: в режиме трекпада работают и поля вокруг картинки
+            scrollView.addGestureRecognizer(g)
         }
     }
 
@@ -149,6 +205,7 @@ final class DesktopView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelega
         let size = CGSize(width: image.width, height: image.height)
         if size != framebufferSize {
             framebufferSize = size
+            cursor = CGPoint(x: size.width / 2, y: size.height / 2)
             scrollView.zoomScale = 1
             canvas.frame = CGRect(origin: .zero, size: size)
             scrollView.contentSize = size
@@ -172,6 +229,7 @@ final class DesktopView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelega
             scrollView.zoomScale = fit
         }
         centerContent()
+        updateGestures()
     }
 
     private func centerContent() {
@@ -185,46 +243,135 @@ final class DesktopView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelega
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) { centerContent() }
 
-    // MARK: - Мышь
-
-    private func framebufferPoint(_ gesture: UIGestureRecognizer) -> (Int, Int) {
-        let p = gesture.location(in: canvas)
-        lastPointer = p
-        let x = Int(min(max(0, p.x), max(0, framebufferSize.width - 1)))
-        let y = Int(min(max(0, p.y), max(0, framebufferSize.height - 1)))
-        return (x, y)
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        updateGestures()
     }
 
-    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+    private var isZoomed: Bool { scrollView.zoomScale > scrollView.minimumZoomScale + 0.01 }
+
+    /// Два пальца: у увеличенной картинки — её прокрутка, иначе — колесо мыши.
+    private func updateGestures() {
+        let wheel = trackpad || !isZoomed
+        wheelPan.isEnabled = wheel
+        scrollView.panGestureRecognizer.isEnabled = !wheel
+    }
+
+    // MARK: - Мышь
+
+    private func clamp(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(0, p.x), max(0, framebufferSize.width - 1)),
+                y: min(max(0, p.y), max(0, framebufferSize.height - 1)))
+    }
+
+    /// Куда относится жест: под палец или, в режиме трекпада, под курсор.
+    private func aim(_ gesture: UIGestureRecognizer) {
+        if !trackpad { cursor = clamp(gesture.location(in: canvas)) }
+    }
+
+    private func sendPointer(buttons: UInt8, force: Bool = true) {
+        // Промежуточные положения — не чаще 50 раз в секунду: каждое событие
+        // обрабатывает эмулируемая система
+        let now = Date()
+        guard force || now.timeIntervalSince(lastSend) >= 0.02 else { return }
+        lastSend = now
+        model?.client?.pointer(x: Int(cursor.x), y: Int(cursor.y), buttons: buttons)
+    }
+
+    private func click(_ button: UInt8) {
         guard let client = model?.client else { return }
-        let (x, y) = framebufferPoint(g)
         let mods = model?.takeModifiers() ?? []
         mods.forEach { client.key($0, down: true) }
-        client.click(x: x, y: y, button: 1)
+        client.click(x: Int(cursor.x), y: Int(cursor.y), button: button)
         mods.reversed().forEach { client.key($0, down: false) }
     }
 
-    @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
-        guard g.state == .began, let client = model?.client else { return }
-        let (x, y) = framebufferPoint(g)
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        aim(g)
+        click(1)
+    }
+
+    @objc private func handleSecondaryTap(_ g: UITapGestureRecognizer) {
+        aim(g)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        client.click(x: x, y: y, button: 4) // правая кнопка
+        click(4)
+    }
+
+    @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
+        guard trackpad else {
+            guard g.state == .began else { return }
+            aim(g)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            click(4) // правая кнопка
+            return
+        }
+        // Трекпад: удержание «берёт» объект под курсором и тащит его
+        let location = g.location(in: self)
+        switch g.state {
+        case .began:
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            lastPan = location
+            sendPointer(buttons: 1)
+        case .changed:
+            moveCursor(to: location)
+            sendPointer(buttons: 1, force: false)
+        default:
+            sendPointer(buttons: 1)
+            sendPointer(buttons: 0)
+        }
     }
 
     @objc private func handleDrag(_ g: UIPanGestureRecognizer) {
-        guard let client = model?.client else { return }
-        let (x, y) = framebufferPoint(g)
+        let location = g.location(in: self)
         switch g.state {
-        case .began, .changed:
-            client.pointer(x: x, y: y, buttons: 1)
+        case .began:
+            lastPan = location
+            aim(g)
+            sendPointer(buttons: trackpad ? 0 : 1)
+        case .changed:
+            trackpad ? moveCursor(to: location) : aim(g)
+            sendPointer(buttons: trackpad ? 0 : 1, force: false)
         default:
-            client.pointer(x: x, y: y, buttons: 0)
+            // Последнее положение могло не уйти из-за ограничения частоты
+            if !trackpad { sendPointer(buttons: 1) }
+            sendPointer(buttons: 0)
+        }
+    }
+
+    private func moveCursor(to location: CGPoint) {
+        let zoom = max(scrollView.zoomScale, 0.01)
+        let dx = location.x - lastPan.x, dy = location.y - lastPan.y
+        lastPan = location
+        // Медленное движение — точное, быстрое — с ускорением
+        let speed = 1 + min(1.5, hypot(dx, dy) / 12)
+        cursor = clamp(CGPoint(x: cursor.x + dx * speed / zoom, y: cursor.y + dy * speed / zoom))
+        if isZoomed {
+            let spot = CGRect(x: cursor.x * zoom - 40, y: cursor.y * zoom - 40, width: 80, height: 80)
+            scrollView.scrollRectToVisible(spot, animated: false)
+        }
+    }
+
+    @objc private func handleWheel(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            aim(g)
+            wheelRemainder = 0
+            g.setTranslation(.zero, in: self)
+        case .changed:
+            wheelRemainder += g.translation(in: self).y
+            g.setTranslation(.zero, in: self)
+            let step: CGFloat = 24
+            let steps = Int(wheelRemainder / step)
+            guard steps != 0 else { return }
+            wheelRemainder -= CGFloat(steps) * step
+            // Палец вниз — содержимое едет вниз, как в остальной iOS
+            model?.client?.scroll(x: Int(cursor.x), y: Int(cursor.y), up: steps > 0, steps: abs(steps))
+        default:
+            break
         }
     }
 
     func scrollWheel(up: Bool) {
-        guard let client = model?.client else { return }
-        client.scroll(x: Int(lastPointer.x), y: Int(lastPointer.y), up: up, steps: 3)
+        model?.client?.scroll(x: Int(cursor.x), y: Int(cursor.y), up: up, steps: 3)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer,

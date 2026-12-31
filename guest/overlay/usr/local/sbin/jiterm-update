@@ -1,0 +1,45 @@
+#!/bin/sh
+# jiterm-update — обновляет инструменты JITerm на уже установленной системе.
+#
+# Приложение кладёт свежие файлы в общую папку (~/shared/.jiterm/tools) и
+# запускает этот скрипт оттуда. Пакеты и файлы пользователя не меняются.
+set -e
+SRC=${1:-$(cd "$(dirname "$0")/../../.." && pwd)}
+say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+[ "$(id -u)" = 0 ] || { echo "запустите от root" >&2; exit 1; }
+[ -f "$SRC/usr/local/bin/jiterm-desktop" ] || { echo "нет файлов инструментов в $SRC" >&2; exit 1; }
+
+# Через временный файл и mv: работающий скрипт не читает наполовину новую версию
+put() { # файл права
+    mkdir -p "$(dirname "/$1")"
+    cp "$SRC/$1" "/$1.jiterm-new"
+    chmod "$2" "/$1.jiterm-new"
+    mv -f "/$1.jiterm-new" "/$1"
+}
+
+say "Команды jiterm-*"
+put usr/local/bin/jiterm-desktop 755
+put usr/local/sbin/jiterm-agent 755
+put usr/local/sbin/jiterm-update 755
+put etc/profile.d/jiterm.sh 644
+
+if [ -f /etc/alpine-release ]; then
+    put usr/local/sbin/jiterm-install 755
+    put usr/local/sbin/jiterm-getty 755
+    put usr/local/bin/jiterm-login 755
+    say "Ускорение загрузки"
+    [ -e /etc/inittab.jiterm-old ] || cp /etc/inittab /etc/inittab.jiterm-old
+    put etc/inittab 644
+    put etc/init.d/jiterm-agent 755
+    put etc/bash/bash_completion.sh 644
+    put etc/local.d/jiterm-shared.start 755
+    put etc/local.d/jiterm-cache.start 755
+    for m in virtio_net virtio_rng 9pnet_virtio 9p; do
+        grep -qx "$m" /etc/modules 2>/dev/null || echo "$m" >> /etc/modules
+    done
+    rc-update -q del networking boot 2>/dev/null || true
+    rc-update -q add networking default 2>/dev/null || true
+    rc-update -q del hwdrivers sysinit 2>/dev/null || true
+fi
+sync
+say "Готово. Изменения загрузки подействуют при следующем запуске."

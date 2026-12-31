@@ -4,13 +4,15 @@
 //
 //  Демо-режим для скриншотов в симуляторе (QEMU там не работает):
 //  xcrun simctl launch booted com.rbxlu.jiterm -JITermDemo terminal
-//  Режимы: jit, booting, terminal, settings, desktop, stopped, failed.
+//  Режимы: jit, booting, terminal, settings, desktop, stopped, failed,
+//  appearance, keyboard, snippets, monitor, search.
 //
 
 import Foundation
 
 enum DemoMode: String {
     case jit, booting, terminal, settings, desktop, stopped, failed
+    case appearance, keyboard, snippets, monitor, search
 
     static var current: DemoMode? {
         UserDefaults.standard.string(forKey: "JITermDemo").flatMap(DemoMode.init(rawValue:))

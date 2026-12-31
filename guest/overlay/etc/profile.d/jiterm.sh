@@ -9,7 +9,10 @@ if [ -n "$BASH_VERSION" ]; then
     PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
     shopt -s checkwinsize histappend
     HISTSIZE=5000
-    [ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
+    # Дополнение по Tab: в Alpine его подключает /etc/bash/bash_completion.sh (лениво)
+    [ -r /etc/bash/bash_completion.sh ] || {
+        [ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
+    }
 fi
 
 alias ls='ls --color=auto'

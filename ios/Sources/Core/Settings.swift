@@ -30,6 +30,13 @@ enum SettingsKey {
     static let sharedFolder = "vm.sharedFolder"
     static let lanAccess = "vm.lanAccess"
     static let fontName = "terminal.fontName"
+    static let scrollback = "terminal.scrollback"
+    static let keyBar = "terminal.keyBar"
+    static let snippets = "terminal.snippets"
+    static let desktopTrackpad = "desktop.trackpad"
+    static let desktopFPS = "desktop.fps"
+    static let desktopGeometry = "desktop.geometry"
+    static let lastBootDuration = "vm.lastBootDuration"
 }
 
 enum SettingsDefaults {
@@ -41,6 +48,9 @@ enum SettingsDefaults {
     static let jitCacheMB = 256
     static let cpuModel = "cortex-a76"
     static let portForwards = "8000:8000"
+    static let scrollback = 2000
+    static let desktopFPS = 30
+    static let desktopGeometry = "1280x720"
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -64,6 +74,11 @@ enum SettingsDefaults {
             SettingsKey.sharedFolder: true,
             SettingsKey.lanAccess: false,
             SettingsKey.fontName: TerminalFont.sfMono.rawValue,
+            SettingsKey.scrollback: scrollback,
+            SettingsKey.keyBar: TerminalKey.defaultRaw,
+            SettingsKey.desktopTrackpad: false,
+            SettingsKey.desktopFPS: desktopFPS,
+            SettingsKey.desktopGeometry: desktopGeometry,
         ])
     }
 }

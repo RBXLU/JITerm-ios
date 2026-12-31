@@ -31,4 +31,13 @@ bool jt_jit_enabled(void);
 /// Перенаправляет stdout/stderr процесса в файл (журнал QEMU).
 bool jt_redirect_stdio(const char *path);
 
+/// Сколько памяти iOS засчитывает приложению (по этому числу его и закрывают), байт.
+unsigned long long jt_memory_footprint(void);
+
+/// Сколько ещё памяти можно занять до закрытия приложения, байт (0 — неизвестно).
+unsigned long long jt_memory_available(void);
+
+/// Загрузка процессора всеми потоками приложения: 1.0 = одно ядро целиком.
+double jt_cpu_usage(void);
+
 #endif /* QemuBridge_h */

@@ -58,21 +58,28 @@ jobs:
             name=$1; shift
             xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
             xcrun simctl launch "$UDID" "$BUNDLE" "$@"
-            sleep 6
+            sleep 5
             xcrun simctl io "$UDID" screenshot "shots/$name.png"
             if ! xcrun simctl spawn "$UDID" launchctl list | grep -q "$BUNDLE"; then
               echo "::error::JITerm не работает после запуска ($name)"
             fi
           }
-          shot 1-terminal      -JITermDemo terminal
-          shot 2-jit-wait      -JITermDemo jit
-          shot 3-booting       -JITermDemo booting
-          shot 4-settings      -JITermDemo settings
-          shot 5-theme-dracula -JITermDemo terminal -terminal.theme dracula -terminal.fontSize 15
-          shot 6-theme-light   -JITermDemo terminal -terminal.theme solarizedLight
-          shot 7-stopped       -JITermDemo stopped
-          shot 7b-desktop      -JITermDemo desktop -ui.showDesktop 1
-          shot 8-real-launch
+          # Первый показ клавиатуры — подсказка iOS о наборе свайпом; отключаем
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true || true
+          shot 01-terminal     -JITermDemo terminal
+          shot 02-jit-wait     -JITermDemo jit
+          shot 03-booting      -JITermDemo booting -vm.lastBootDuration 21
+          shot 04-settings     -JITermDemo settings
+          shot 05-appearance   -JITermDemo appearance
+          shot 06-keyboard     -JITermDemo keyboard
+          shot 07-snippets     -JITermDemo snippets
+          shot 08-monitor      -JITermDemo monitor
+          shot 09-search       -JITermDemo search
+          shot 10-theme-light  -JITermDemo terminal -terminal.theme githubLight
+          shot 11-stopped      -JITermDemo stopped
+          shot 12-failed       -JITermDemo failed
+          shot 13-desktop      -JITermDemo desktop -ui.showDesktop 1
+          shot 14-real-launch
           xcrun simctl terminate "$UDID" "$BUNDLE" || true
           ls -la shots
           ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i jiterm && echo "::warning::Есть отчёты о падениях" || echo "Падений нет"

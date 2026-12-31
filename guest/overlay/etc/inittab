@@ -1,7 +1,8 @@
 # JITerm inittab
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
-::wait:/sbin/openrc default
+# Сеть, агент и общая папка запускаются параллельно со входом в терминал
+::once:/sbin/openrc default >/var/log/jiterm-boot.log 2>&1
 
 # Вкладка 1: системная консоль (PL011), вкладки 2-4: virtio-консоли hvc0..hvc2
 ::respawn:/usr/local/sbin/jiterm-getty ttyAMA0

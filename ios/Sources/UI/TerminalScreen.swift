@@ -8,6 +8,13 @@
 import SwiftUI
 
 struct TerminalScreen: View {
+    /// Что открыто поверх терминала. Одно значение вместо набора флагов:
+    /// два листа одновременно SwiftUI показать не может.
+    private enum Sheet: String, Identifiable {
+        case settings, log, snippets, monitor
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject private var vm: VirtualMachine
     @EnvironmentObject private var appearance: AppearanceController
 
@@ -15,10 +22,15 @@ struct TerminalScreen: View {
     @AppStorage("ui.selectedTab") private var selectedTab = 0
     @AppStorage("ui.showDesktop") private var showDesktop = false
 
-    @State private var showSettings = false
-    @State private var showLog = false
+    @StateObject private var search = TerminalSearch()
+    @State private var sheet: Sheet?
+    @State private var sharedFile: SharedFile?
+    @State private var searching = false
+    @State private var desktopFullScreen = false
     @State private var focusToken = 0
     @State private var confirmPowerOff = false
+    @State private var renamingTab: Int?
+    @State private var tabName = ""
 
     private var openTabs: [Int] {
         let ids = openTabsRaw.split(separator: ",").compactMap { Int($0) }.filter { $0 >= 0 && $0 < vm.sessions.count }
@@ -27,7 +39,8 @@ struct TerminalScreen: View {
 
     /// Терминал получает фокус, только когда поверх него ничего не открыто.
     private var terminalActive: Bool {
-        guard !showSettings && !showLog && !confirmPowerOff && !showDesktop else { return false }
+        guard sheet == nil, sharedFile == nil, renamingTab == nil,
+              !confirmPowerOff, !showDesktop, !searching else { return false }
         switch vm.state {
         case .stopped, .failed: return false
         default: return true
@@ -39,9 +52,18 @@ struct TerminalScreen: View {
         return vm.sessions[id]
     }
 
+    private var hidesTopBar: Bool { showDesktop && desktopFullScreen }
+
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            if !hidesTopBar {
+                if searching && !showDesktop {
+                    TerminalSearchBar(search: search, session: currentSession) { endSearch() }
+                } else {
+                    topBar
+                }
+                Divider().opacity(0.6)
+            }
             ZStack(alignment: .top) {
                 TerminalHostView(session: currentSession,
                                  background: appearance.theme.background,
@@ -49,147 +71,221 @@ struct TerminalScreen: View {
                                  isActive: terminalActive)
                     .ignoresSafeArea(.keyboard)
                 if showDesktop {
-                    DesktopScreen(model: DesktopModel.shared, runInTerminal: runInTerminal)
+                    DesktopScreen(model: DesktopModel.shared,
+                                  fullScreen: $desktopFullScreen,
+                                  runInTerminal: runInTerminal)
                 }
                 if vm.state == .booting {
                     BootBanner()
-                        .padding(.top, 8)
+                        .padding(.top, 12)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         }
+        .foregroundStyle(Color(appearance.theme.foreground))
         .background(Color(appearance.theme.background).ignoresSafeArea())
+        .background { keyboardShortcuts }
+        .statusBarHidden(hidesTopBar)
         .overlay { stoppedOverlay }
         .animation(.easeInOut(duration: 0.25), value: vm.state)
-        .sheet(isPresented: $showSettings) { SettingsView() }
-        .onAppear {
-            if DemoMode.current == .settings { showSettings = true }
-        }
+        .sheet(item: $sheet, content: sheetContent)
+        .sheet(item: $sharedFile) { ShareSheet(url: $0.url) }
+        .onAppear(perform: showDemoScreen)
         .onChange(of: vm.state) { state in
             if case .stopped = state { DesktopModel.shared.disconnect() }
             if case .failed = state { DesktopModel.shared.disconnect() }
         }
-        .sheet(isPresented: $showLog) { NavigationStack { LogView() } }
+        .onReceive(NotificationCenter.default.publisher(for: .jitermShowSnippets)) { _ in
+            sheet = .snippets
+        }
         .confirmationDialog("Выключить Linux?", isPresented: $confirmPowerOff, titleVisibility: .visible) {
             Button("Выключить", role: .destructive) { vm.powerOff() }
         } message: {
-            Text("После выключения для нового запуска нужно перезапустить приложение.")
+            Text("Чтобы запустить его снова, нужно будет перезапустить приложение.")
+        }
+        .alert("Название вкладки", isPresented: Binding(get: { renamingTab != nil }, set: { if !$0 { renamingTab = nil } })) {
+            TextField("Например: сервер", text: $tabName)
+            Button("Сохранить") {
+                if let id = renamingTab {
+                    vm.sessions[id].customTitle = tabName.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Оставьте пустым, чтобы вернуть обычное название.")
+        }
+    }
+
+    @ViewBuilder private func sheetContent(_ sheet: Sheet) -> some View {
+        switch sheet {
+        case .settings:
+            SettingsView()
+        case .log:
+            NavigationStack { LogView() }
+        case .snippets:
+            NavigationStack { SnippetsView(onRun: runSnippet) }
+                .presentationDetents([.medium, .large])
+        case .monitor:
+            NavigationStack { MonitorView() }
+                .presentationDetents([.medium, .large])
+        }
+    }
+
+    private func showDemoScreen() {
+        switch DemoMode.current {
+        case .settings, .appearance, .keyboard: sheet = .settings
+        case .snippets: sheet = .snippets
+        case .monitor: sheet = .monitor
+        case .search: searching = true
+        default: break
         }
     }
 
     // MARK: - Верхняя панель
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(openTabs, id: \.self) { id in
                         TabChip(session: vm.sessions[id],
-                                index: id + 1,
                                 selected: !showDesktop && id == currentSession.id,
                                 closable: openTabs.count > 1,
                                 onSelect: { select(id) },
+                                onRename: {
+                                    tabName = vm.sessions[id].customTitle
+                                    renamingTab = id
+                                },
                                 onClose: { closeTab(id) })
                     }
                     DesktopChip(selected: showDesktop) {
+                        endSearch()
                         showDesktop = true
                     }
                     if openTabs.count < vm.sessions.count {
-                        Button {
-                            addTab()
-                        } label: {
+                        Button(action: addTab) {
                             Image(systemName: "plus")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(width: 30, height: 30)
-                                .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                                .font(.system(size: 16, weight: .medium))
+                                .frame(width: 40, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Новая вкладка")
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.leading, 10)
             }
-            StatusDot(state: vm.state)
+            Button { sheet = .monitor } label: {
+                Circle()
+                    .fill(vm.state.color)
+                    .frame(width: 10, height: 10)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Состояние: \(vm.state.title)")
+            Button { sheet = .snippets } label: {
+                Image(systemName: "text.append")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Быстрые команды")
             actionsMenu
         }
-        .padding(.horizontal, 10)
-        .foregroundStyle(Color(appearance.theme.foreground))
-        .background(Color(appearance.theme.background).opacity(0.96))
+        .padding(.trailing, 4)
+        .frame(height: 48)
+        .buttonStyle(.plain)
     }
 
     private var actionsMenu: some View {
         Menu {
             Section {
+                Button { beginSearch() } label: { Label("Найти в терминале", systemImage: "magnifyingglass") }
                 Button { currentSession.paste() } label: { Label("Вставить", systemImage: "doc.on.clipboard") }
-                Button { currentSession.send(bytes: [0x03]) } label: { Label("Ctrl-C", systemImage: "xmark.octagon") }
-                Button { currentSession.send(bytes: [0x04]) } label: { Label("Ctrl-D (выход)", systemImage: "arrow.uturn.left") }
+                Button { shareOutput() } label: { Label("Поделиться выводом", systemImage: "square.and.arrow.up") }
                 Button { currentSession.send(bytes: [0x0c]) } label: { Label("Очистить экран", systemImage: "eraser") }
             }
             Section {
                 Button { appearance.adjustFontSize(by: 1) } label: { Label("Крупнее", systemImage: "textformat.size.larger") }
                 Button { appearance.adjustFontSize(by: -1) } label: { Label("Мельче", systemImage: "textformat.size.smaller") }
-                Button { vm.syncGuest() } label: { Label("Обновить размер окна", systemImage: "arrow.up.left.and.arrow.down.right") }
-            }
-            Section("Система") {
-                Button { vm.reboot() } label: { Label("Перезагрузить", systemImage: "arrow.clockwise") }
-                Button(role: .destructive) { confirmPowerOff = true } label: { Label("Выключить", systemImage: "power") }
-                Menu("Аварийно") {
-                    Button { vm.hardReset() } label: { Label("Сброс (reset)", systemImage: "bolt.trianglebadge.exclamationmark") }
-                    Button(role: .destructive) { vm.forceQuit() } label: { Label("Остановить QEMU", systemImage: "stop.fill") }
-                }
+                Button { vm.syncGuest() } label: { Label("Подогнать размер окна", systemImage: "arrow.up.left.and.arrow.down.right") }
             }
             Section {
-                Button { showLog = true } label: { Label("Журнал QEMU", systemImage: "doc.text.magnifyingglass") }
-                Button { showSettings = true } label: { Label("Настройки", systemImage: "gearshape") }
+                Menu {
+                    Button { vm.reboot() } label: { Label("Перезагрузить", systemImage: "arrow.clockwise") }
+                    Button(role: .destructive) { confirmPowerOff = true } label: { Label("Выключить", systemImage: "power") }
+                    Section("Если Linux завис") {
+                        Button { vm.hardReset() } label: { Label("Аппаратный сброс", systemImage: "bolt.trianglebadge.exclamationmark") }
+                        Button(role: .destructive) { vm.forceQuit() } label: { Label("Остановить сразу", systemImage: "stop.fill") }
+                    }
+                } label: {
+                    Label("Питание", systemImage: "power")
+                }
+                Button { sheet = .log } label: { Label("Журнал QEMU", systemImage: "doc.text.magnifyingglass") }
+                Button { sheet = .settings } label: { Label("Настройки", systemImage: "gearshape") }
             }
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 20))
-                .frame(width: 34, height: 34)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("Действия")
+    }
+
+    /// Сочетания для внешней клавиатуры (видны при удержании ⌘).
+    private var keyboardShortcuts: some View {
+        Group {
+            Button("Новая вкладка", action: addTab).keyboardShortcut("t")
+            Button("Закрыть вкладку") { closeTab(currentSession.id) }.keyboardShortcut("w")
+            Button("Найти", action: beginSearch).keyboardShortcut("f")
+            Button("Очистить экран") { currentSession.send(bytes: [0x0c]) }.keyboardShortcut("k")
+            Button("Крупнее") { appearance.adjustFontSize(by: 1) }.keyboardShortcut("+")
+            Button("Мельче") { appearance.adjustFontSize(by: -1) }.keyboardShortcut("-")
+            Button("Настройки") { sheet = .settings }.keyboardShortcut(",")
+            ForEach(openTabs, id: \.self) { id in
+                Button("Вкладка \(id + 1)") { select(id) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(id + 1))))
+            }
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Оверлей «выключено»
 
     @ViewBuilder private var stoppedOverlay: some View {
         switch vm.state {
-        case .stopped(let message), .failed(let message):
-            let failed: Bool = {
-                if case .failed = vm.state { return true }
-                return false
-            }()
-            VStack(spacing: 16) {
-                Image(systemName: failed ? "exclamationmark.triangle.fill" : "power.circle.fill")
-                    .font(.system(size: 48))
-                    .foregroundStyle(failed ? .red : .secondary)
-                Text(failed ? "Не удалось запустить" : "Система остановлена")
-                    .font(.title2.bold())
-                Text(message)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button("Журнал QEMU") { showLog = true }
-                        .buttonStyle(.bordered)
-                    Button("Настройки") { showSettings = true }
-                        .buttonStyle(.bordered)
-                }
-                Button(role: .destructive) {
-                    exit(0)
-                } label: {
-                    Label("Закрыть приложение", systemImage: "xmark.circle")
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(24)
-            .frame(maxWidth: 420)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-            .padding()
+        case .stopped(let message):
+            StoppedCard(failed: false, message: message, onLog: { sheet = .log }, onSettings: { sheet = .settings })
+        case .failed(let message):
+            StoppedCard(failed: true, message: message, onLog: { sheet = .log }, onSettings: { sheet = .settings })
         default:
             EmptyView()
         }
     }
 
-    // MARK: - Вкладки
+    // MARK: - Действия
+
+    private func beginSearch() {
+        showDesktop = false
+        searching = true
+    }
+
+    private func endSearch() {
+        guard searching else { return }
+        searching = false
+        focusToken += 1
+    }
+
+    private func shareOutput() {
+        sharedFile = (try? currentSession.exportOutput()).map(SharedFile.init(url:))
+    }
+
+    private func runSnippet(_ snippet: Snippet) {
+        showDesktop = false
+        currentSession.send(text: snippet.terminalText)
+        focusToken += 1
+    }
 
     private func select(_ id: Int) {
         selectedTab = id
@@ -208,8 +304,7 @@ struct TerminalScreen: View {
         guard let next = (0..<vm.sessions.count).first(where: { !openTabs.contains($0) }) else { return }
         openTabsRaw = (openTabs + [next]).map(String.init).joined(separator: ",")
         select(next)
-        // Разбудить getty в новой консоли
-        vm.sessions[next].send(text: "\r")
+        if vm.state == .running { vm.sessions[next].wake() }
     }
 
     private func closeTab(_ id: Int) {
@@ -224,41 +319,45 @@ struct TerminalScreen: View {
 
 // MARK: - Компоненты
 
+private struct ChipBackground: ViewModifier {
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(selected ? .semibold : .regular))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(selected ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 10))
+            // Высота касания 44 pt при видимой высоте 34
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 private struct TabChip: View {
     @ObservedObject var session: TerminalSession
-    let index: Int
     let selected: Bool
     let closable: Bool
     let onSelect: () -> Void
+    let onRename: () -> Void
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "terminal")
-                .font(.system(size: 11, weight: .semibold))
-            Text(label)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .lineLimit(1)
-                .frame(maxWidth: 140)
-            if closable && selected {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+        Text(session.displayTitle)
+            .lineLimit(1)
+            .frame(maxWidth: 150)
+            .fixedSize()
+            .modifier(ChipBackground(selected: selected))
+            .onTapGesture(perform: onSelect)
+            .contextMenu {
+                Button(action: onRename) { Label("Переименовать", systemImage: "pencil") }
+                if closable {
+                    Button(role: .destructive, action: onClose) { Label("Закрыть вкладку", systemImage: "xmark") }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Закрыть вкладку")
             }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(selected ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.18),
-                    in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-    }
-
-    private var label: String {
-        session.title == session.defaultTitle ? "\(index) · \(session.device)" : "\(index) · \(session.title)"
+            .accessibilityHint("Удерживайте, чтобы переименовать или закрыть")
     }
 }
 
@@ -270,48 +369,58 @@ private struct DesktopChip: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "display")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
             Text("Экран")
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
             if model.isConnected {
                 Circle().fill(Color.green).frame(width: 6, height: 6)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(selected ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.18),
-                    in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(Rectangle())
+        .fixedSize()
+        .modifier(ChipBackground(selected: selected))
         .onTapGesture(perform: onSelect)
-        .accessibilityLabel("Рабочий стол")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.isConnected ? "Рабочий стол, запущен" : "Рабочий стол")
     }
 }
 
-private struct StatusDot: View {
-    let state: VirtualMachine.State
+private struct StoppedCard: View {
+    let failed: Bool
+    let message: String
+    let onLog: () -> Void
+    let onSettings: () -> Void
 
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 9, height: 9)
-            .accessibilityLabel(label)
-    }
-
-    private var color: Color {
-        switch state {
-        case .running: return .green
-        case .booting: return .orange
-        case .failed: return .red
-        default: return .gray
-        }
-    }
-
-    private var label: String {
-        switch state {
-        case .running: return "Linux работает"
-        case .booting: return "Загрузка"
-        case .failed: return "Ошибка"
-        default: return "Остановлено"
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(systemName: failed ? "exclamationmark.triangle.fill" : "power")
+                    .font(.system(size: 40, weight: .medium))
+                    .foregroundStyle(failed ? Color.red : Color.secondary)
+                    .accessibilityHidden(true)
+                Text(failed ? "Linux не запустился" : "Linux выключен")
+                    .font(.title2.bold())
+                ScrollView {
+                    Text(message)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(failed ? .leading : .center)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxHeight: 220)
+                .fixedSize(horizontal: false, vertical: true)
+                Button("Закрыть приложение") { exit(0) }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .padding(.top, 8)
+                HStack(spacing: 12) {
+                    Button("Журнал", action: onLog)
+                    Button("Настройки", action: onSettings)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            .foregroundStyle(Color.primary)
+            .padding(20)
+            .frame(maxWidth: 400)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+            .padding(20)
         }
     }
 }
@@ -320,21 +429,32 @@ private struct BootBanner: View {
     @EnvironmentObject private var vm: VirtualMachine
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            HStack(spacing: 10) {
-                ProgressView()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Загрузка Linux…").font(.subheadline.bold())
-                    if let start = vm.bootStartedAt {
-                        Text("\(Int(context.date.timeIntervalSince(start))) с · первый запуск дольше")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let elapsed = context.date.timeIntervalSince(vm.bootStartedAt ?? context.date)
+            let expected = vm.expectedBootDuration
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Linux загружается").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(Int(max(0, elapsed))) с")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
+                if expected > 1 {
+                    // Оценка по прошлой загрузке; до конца полосу не доводим
+                    ProgressView(value: min(0.96, max(0, elapsed / expected)))
+                } else {
+                    ProgressView(value: nil as Double?).progressViewStyle(.linear)
+                }
+                Text(expected > 1 ? "Прошлая загрузка заняла \(Int(expected.rounded())) с" : "Первый запуск дольше обычного")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
+            .foregroundStyle(Color.primary)
+            .padding(14)
+            .frame(maxWidth: 320)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 16)
         }
     }
 }

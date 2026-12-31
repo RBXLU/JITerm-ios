@@ -12,92 +12,110 @@ struct JITWaitView: View {
     @EnvironmentObject private var vm: VirtualMachine
     @State private var showSettings = false
     @State private var stikError = false
+    @State private var showOther = false
 
     private var bundleID: String { Bundle.main.bundleIdentifier ?? "com.rbxlu.jiterm" }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 14) {
-                    Image(systemName: "bolt.horizontal.circle.fill")
-                        .font(.system(size: 44))
+            VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 30, weight: .medium))
                         .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Включите JIT")
-                            .font(.title.bold())
-                        HStack(spacing: 6) {
-                            ProgressView()
-                            Text("Ожидание отладчика…")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                        .frame(width: 60, height: 60)
+                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 16))
+                        .accessibilityHidden(true)
+                    Text("Включите JIT")
+                        .font(.largeTitle.bold())
+                        .padding(.top, 6)
+                    Text("Без него iOS не разрешает запускать Linux. Включать нужно при каждом запуске приложения, дальше всё загрузится само.")
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.top, 24)
 
-                Text("iOS запрещает приложениям генерировать машинный код. QEMU транслирует ARM-код Linux «на лету» (JIT), поэтому к JITerm нужно один раз за запуск подключить отладчик. Как только это произойдёт, Linux запустится автоматически.")
-                    .font(.callout)
-
-                Button {
-                    openStikDebug()
-                } label: {
-                    Label("Включить через StikDebug", systemImage: "bolt.fill")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                VStack(alignment: .leading, spacing: 18) {
+                    step(1, "Включите LocalDevVPN", "И подключите телефон к Wi‑Fi.")
+                    step(2, "Нажмите кнопку ниже", "Откроется StikDebug с нужным скриптом «legacy».")
+                    step(3, "Вернитесь в JITerm", "Linux начнёт загружаться автоматически.")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
 
                 if stikError {
-                    Text("StikDebug не найден. Установите его (см. инструкцию ниже) или используйте другой способ.")
-                        .font(.footnote)
+                    Label("StikDebug не найден. Установите его через iloader или SideStore либо выберите другой способ.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
                         .foregroundStyle(.red)
                 }
 
-                GroupBox("Способы включить JIT") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        method("1. StikDebug (на самом iPhone)",
-                               "Нажмите оранжевую кнопку выше — скрипт «legacy» выберется сам. Если включаете из StikDebug вручную, назначьте JITerm скрипт «legacy» (как для UTM). Нужны pairing-файл, Wi‑Fi и включённый LocalDevVPN.")
-                        method("2. SideJITServer / JitStreamer (с компьютера)",
-                               "С CachyOS: pipx install SideJITServer, затем SideJITServer --pair и запустите JIT для «\(bundleID)».")
-                        method("3. Xcode (macOS)",
-                               "Запустите приложение из Xcode с подключённым отладчиком.")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GroupBox("Сведения для JIT-утилит") {
-                    VStack(alignment: .leading, spacing: 6) {
+                DisclosureGroup("Другие способы и сведения", isExpanded: $showOther) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        method("StikDebug вручную",
+                               "Выберите JITerm в списке и назначьте ему скрипт «legacy» (как для UTM). Нужен pairing-файл.")
+                        method("SideJITServer или JitStreamer с компьютера",
+                               "pipx install SideJITServer, затем SideJITServer --pair и включите JIT для \(bundleID).")
+                        method("Xcode на Mac", "Запустите приложение с подключённым отладчиком.")
+                        Divider()
                         LabeledContent("Bundle ID", value: bundleID)
-                        LabeledContent("PID", value: "\(ProcessInfo.processInfo.processIdentifier)")
+                        LabeledContent("PID", value: String(ProcessInfo.processInfo.processIdentifier))
+                        Button("Проверить JIT сейчас") { vm.recheckJIT() }
+                            .frame(minHeight: 44)
                     }
-                    .font(.callout.monospaced())
+                    .font(.callout)
                     .textSelection(.enabled)
+                    .padding(.top, 14)
                 }
-
-                HStack {
-                    Button {
-                        vm.recheckJIT()
-                    } label: {
-                        Label("Проверить снова", systemImage: "arrow.clockwise")
-                    }
-                    Spacer()
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label("Настройки", systemImage: "gearshape")
-                    }
-                }
-                .buttonStyle(.bordered)
+                .tint(.secondary)
             }
-            .padding()
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding(20)
+            .padding(.top, 12)
+            .frame(maxWidth: .infinity)
         }
+        .safeAreaInset(edge: .bottom) { actions }
         .sheet(isPresented: $showSettings) { SettingsView() }
     }
 
+    private var actions: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Жду включения JIT…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                openStikDebug()
+            } label: {
+                Label("Включить через StikDebug", systemImage: "bolt.fill")
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            Button("Настройки") { showSettings = true }
+                .frame(minHeight: 44)
+        }
+        .frame(maxWidth: 520)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
+    }
+
+    private func step(_ number: Int, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text("\(number)")
+                .font(.subheadline.bold().monospacedDigit())
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(0.1), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold))
+                Text(text).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private func method(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.bold())
-            Text(text).font(.footnote).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).fontWeight(.semibold)
+            Text(text).foregroundStyle(.secondary)
         }
     }
 

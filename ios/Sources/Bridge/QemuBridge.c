@@ -8,6 +8,8 @@
 #include <TargetConditionals.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <mach/mach.h>
+#include <os/proc.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <stdio.h>
@@ -152,4 +154,37 @@ bool jt_redirect_stdio(const char *path) {
     dup2(fd, STDERR_FILENO);
     close(fd);
     return true;
+}
+
+unsigned long long jt_memory_footprint(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    return info.phys_footprint;
+}
+
+unsigned long long jt_memory_available(void) {
+    return os_proc_available_memory();
+}
+
+double jt_cpu_usage(void) {
+    thread_act_array_t threads;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    double total = 0;
+    for (mach_msg_type_number_t i = 0; i < count; i++) {
+        thread_basic_info_data_t info;
+        mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+        if (thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&info, &size) == KERN_SUCCESS
+            && !(info.flags & TH_FLAGS_IDLE)) {
+            total += (double)info.cpu_usage / TH_USAGE_SCALE;
+        }
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_act_t));
+    return total;
 }
