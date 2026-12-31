@@ -126,9 +126,10 @@ private struct CPUGraph: View {
         GeometryReader { geo in
             let top = max(1, values.max() ?? 1)
             let step = geo.size.width / CGFloat(SystemMonitor.historyLength - 1)
-            let points = values.enumerated().map { index, value in
-                CGPoint(x: geo.size.width - CGFloat(values.count - 1 - index) * step,
-                        y: geo.size.height * (1 - CGFloat(value / top)))
+            let points = values.enumerated().map { (index: Int, value: Double) -> CGPoint in
+                let fromEnd = CGFloat(values.count - 1 - index)
+                let level = CGFloat(value / top)
+                return CGPoint(x: geo.size.width - fromEnd * step, y: geo.size.height * (1 - level))
             }
             ZStack {
                 if let first = points.first, let last = points.last {

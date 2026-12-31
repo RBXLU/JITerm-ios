@@ -59,7 +59,12 @@ final class SystemMonitor: ObservableObject {
 
     /// Для снимков экрана в симуляторе.
     func setDemoValues() {
-        cpuHistory = (0..<Self.historyLength).map { 1.1 + 0.6 * sin(Double($0) / 4) + 0.3 * sin(Double($0) / 1.7) }
+        cpuHistory = (0..<Self.historyLength).map { (index: Int) -> Double in
+            let x = Double(index)
+            let slow: Double = 0.6 * sin(x / 4)
+            let fast: Double = 0.3 * sin(x / 1.7)
+            return 1.1 + slow + fast
+        }
         cpu = 1.4
         memoryUsed = 1_180_000_000
         memoryLeft = 870_000_000
